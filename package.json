@@ -1,0 +1,30 @@
+{
+  "name": "esolbay-reconciliation",
+  "version": "1.0.0",
+  "description": "Procesamiento y conciliacion semantica de ofertas de proveedores contra solicitudes de compra",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "seed": "tsx src/interfaces/cli/main.ts seed",
+    "process": "tsx src/interfaces/cli/main.ts process",
+    "evaluate": "tsx src/interfaces/cli/main.ts evaluate",
+    "cli": "tsx src/interfaces/cli/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --import tsx test/**/*.test.ts"
+  },
+  "dependencies": {
+    "@xenova/transformers": "^2.17.2",
+    "better-sqlite3": "^11.7.0",
+    "dotenv": "^16.4.7",
+    "openai": "^4.104.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
