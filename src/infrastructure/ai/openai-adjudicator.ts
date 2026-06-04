@@ -10,6 +10,7 @@
  */
 import type OpenAI from "openai";
 import type {
+  AdjudicationOptions,
   AdjudicationQuery,
   AdjudicationVerdict,
   LlmAdjudicator,
@@ -25,7 +26,21 @@ interface RawVerdict {
   rationale: string;
 }
 
-function buildPrompt(batch: AdjudicationQuery[]): string {
+/** Regla de decision sobre `null`, según cobertura estimada de la oferta. */
+function nullRule(conservative: boolean): string {
+  if (conservative) {
+    return `- Esta oferta puede ser PARCIAL: es esperable que varias lineas no
+  correspondan a ningun item solicitado y que algunos pedidos no esten. Devolvé
+  request_item_id = null si ningun candidato es realmente el mismo producto.
+  NO fuerces un match dudoso solo para no dejar null.`;
+  }
+  return `- Devolvé request_item_id = null SOLO si la linea ofertada es claramente
+  otra categoria de producto que NINGUN candidato describe. Ante la duda entre
+  candidatos, elegí el mas parecido; NO devuelvas null solo porque las palabras
+  difieren.`;
+}
+
+function buildPrompt(batch: AdjudicationQuery[], conservative: boolean): string {
   const blocks = batch.map((q) => {
     const cands = q.candidates
       .map(
@@ -45,17 +60,30 @@ function buildPrompt(batch: AdjudicationQuery[]): string {
   });
 
   return `Sos un especialista en abastecimiento. Conciliás ofertas de proveedores
-contra una solicitud de compra. El proveedor usa OTRO vocabulario para el mismo
-producto (ej.: "Conductor flexible 1.5 mm2 rojo" es lo mismo que el pedido
-"Cable unipolar 1.5mm2 rojo"; "Ducto polipropileno pasacable" == "Canaleta PVC").
+contra una solicitud de compra. El proveedor SIEMPRE renombra: el mismo producto
+fisico aparece con otras palabras, a veces sin compartir casi ninguna.
 
 Para cada LINEA ofertada, elegí cual de los items solicitados candidatos describe
-el MISMO producto. Si ninguno corresponde realmente, devolvé request_item_id null
-(probablemente sea un item adicional que nadie pidio).
+el MISMO producto fisico, aunque el vocabulario sea muy distinto.
 
-No te dejes engañar por diferencias de cantidad ni por notas comerciales: lo que
-importa es si es el mismo producto. Ignorá prefijos como "Equivalente tecnico" y
-sufijos como "linea alternativa" para decidir la identidad.
+Equivalencias tipicas (mismo producto, distinto nombre) — usalas de guia:
+  • "Conductor flexible 1.5 mm2" = "Cable unipolar 1.5mm2"
+  • "Ducto polipropileno pasacable" = "Canaleta PVC"
+  • "Interruptor automatico 2 polos 10 A" = "Llave termomagnetica bipolar 10A"
+  • "Rollo PTFE" = "Cinta teflon"
+  • "IPA limpieza tecnica" = "Alcohol isopropilico"
+  • "Grapa metalica 1/2" = "Abrazadera metalica 1/2"
+  • "Tuberia PVC presion 1/2" = "Cano PVC agua 1/2"
+  • "Detector de presencia" = "Sensor de movimiento"
+  • "Cubeta pintura" = "Bandeja pintura"
+  • "Esmeril angular" = "Amoladora angular"
+
+Reglas de decision:
+${nullRule(conservative)}
+- Si dos candidatos son muy parecidos (p.ej. "cristal" vs "blanco", talle M vs L,
+  1/2 vs 3/4), alineá por el atributo que los distingue.
+- Ignorá diferencias de cantidad, notas comerciales, prefijos "Equivalente
+  tecnico" y sufijos "linea alternativa": no cambian la identidad del producto.
 
 Items a resolver:
 
@@ -72,7 +100,11 @@ export class OpenAiAdjudicator implements LlmAdjudicator {
     private readonly model: string
   ) {}
 
-  async adjudicate(queries: AdjudicationQuery[]): Promise<AdjudicationVerdict[]> {
+  async adjudicate(
+    queries: AdjudicationQuery[],
+    options: AdjudicationOptions = {}
+  ): Promise<AdjudicationVerdict[]> {
+    const conservative = options.conservative ?? false;
     const verdicts: AdjudicationVerdict[] = [];
     for (let i = 0; i < queries.length; i += BATCH_SIZE) {
       const batch = queries.slice(i, i + BATCH_SIZE);
@@ -80,7 +112,7 @@ export class OpenAiAdjudicator implements LlmAdjudicator {
         model: this.model,
         temperature: 0,
         response_format: { type: "json_object" },
-        messages: [{ role: "user", content: buildPrompt(batch) }],
+        messages: [{ role: "user", content: buildPrompt(batch, conservative) }],
       });
 
       const raw = extractJson<{ verdicts?: RawVerdict[] }>(chatText(completion));

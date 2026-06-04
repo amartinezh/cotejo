@@ -4,6 +4,7 @@
  * offline (ofertas XLSX + embeddings locales) y sirve como doble en los tests.
  */
 import type {
+  AdjudicationOptions,
   AdjudicationQuery,
   AdjudicationVerdict,
   LlmAdjudicator,
@@ -12,7 +13,10 @@ import type {
 export class MockAdjudicator implements LlmAdjudicator {
   constructor(private readonly threshold = 0.82) {}
 
-  async adjudicate(queries: AdjudicationQuery[]): Promise<AdjudicationVerdict[]> {
+  async adjudicate(
+    queries: AdjudicationQuery[],
+    _options: AdjudicationOptions = {}
+  ): Promise<AdjudicationVerdict[]> {
     return queries.map((q) => {
       const best = q.candidates[0];
       if (best && best.score >= this.threshold) {

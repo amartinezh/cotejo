@@ -8,3 +8,4 @@ dist/
 .cache/
 .models/
 output/
+.DS_Store

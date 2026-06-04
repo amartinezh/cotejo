@@ -33,7 +33,7 @@ import {
   extraDecision,
   missingDecision,
 } from "../../domain/reconciliation";
-import { topK, type Ranked } from "./similarity";
+import { dot, topK, type Ranked } from "./similarity";
 
 export interface EngineOptions {
   topK: number;
@@ -43,6 +43,20 @@ export interface EngineOptions {
   autoAcceptMargin: number;
   /** Por debajo de esto, ni vale la pena consultar al LLM (probable extra). */
   floorScore: number;
+  /**
+   * Red de seguridad: si el LLM responde "ningun match" pero la similitud
+   * top-1 alcanza este umbral, se propone igual el match por embeddings (solo
+   * se acepta si el item pedido queda libre tras la asignacion). Corrige el
+   * sesgo del LLM a devolver null en renombres de vocabulario muy distinto.
+   * Se usa el valor `...Full` en cobertura total y `...Partial` (mas exigente)
+   * en cobertura parcial, donde forzar matches genera corrimientos.
+   */
+  fallbackAcceptScoreFull: number;
+  fallbackAcceptScorePartial: number;
+  /** Similitud minima para considerar que un item pedido "tiene" oferta. */
+  coverageSimThreshold: number;
+  /** Si la fraccion de pedidos cubiertos cae por debajo, la oferta es parcial. */
+  fullCoverageThreshold: number;
   onProgress?: (msg: string) => void;
 }
 
@@ -51,9 +65,13 @@ export const DEFAULT_OPTIONS: EngineOptions = {
   autoAcceptScore: 0.92,
   autoAcceptMargin: 0.05,
   floorScore: 0.6,
+  fallbackAcceptScoreFull: 0.85,
+  fallbackAcceptScorePartial: 0.93,
+  coverageSimThreshold: 0.78,
+  fullCoverageThreshold: 0.88,
 };
 
-type Lane = "deterministic" | "semantic" | "llm";
+type Lane = "deterministic" | "semantic" | "llm" | "fallback";
 
 interface Proposal {
   offerIdx: number;
@@ -121,6 +139,33 @@ export class ReconciliationEngine {
       );
       log(`Embeddings: ${request.length} solicitados + ${pending.length} ofertados.`);
 
+      // --- Estimacion de cobertura (sin mirar la guia) ----------------------
+      // Que fraccion de items pedidos tiene ALGUNA linea ofertada suficientemente
+      // similar. Alta => oferta de cobertura total (conviene ser agresivo en el
+      // matching); baja => oferta parcial (hay faltantes legitimos, hay que ser
+      // conservador para no forzar matches y arrastrar corrimientos).
+      const deterministicReq = new Set(
+        proposals.filter((p) => p.lane === "deterministic").map((p) => p.requestIdx)
+      );
+      let coveredReq = deterministicReq.size;
+      reqVecs.forEach((rv, idx) => {
+        if (deterministicReq.has(idx)) return;
+        let best = 0;
+        for (const ov of offVecs) {
+          const s = dot(rv, ov);
+          if (s > best) best = s;
+        }
+        if (best >= this.opts.coverageSimThreshold) coveredReq++;
+      });
+      const coverageRatio = request.length > 0 ? coveredReq / request.length : 1;
+      const partial = coverageRatio < this.opts.fullCoverageThreshold;
+      const fallbackScore = partial
+        ? this.opts.fallbackAcceptScorePartial
+        : this.opts.fallbackAcceptScoreFull;
+      log(
+        `Cobertura estimada: ${(coverageRatio * 100).toFixed(0)}% -> modo ${partial ? "PARCIAL (conservador)" : "TOTAL (agresivo)"}.`
+      );
+
       // --- Carril B + cola para Carril C ------------------------------------
       const llmQueue: { oIdx: number; o: OfferItem; ranked: Ranked[] }[] = [];
 
@@ -171,10 +216,11 @@ export class ReconciliationEngine {
           })),
         }));
 
-        const verdicts = await this.adjudicator.adjudicate(queries);
+        const verdicts = await this.adjudicator.adjudicate(queries, { conservative: partial });
         const verdictByLine = new Map(verdicts.map((v) => [v.lineNo, v]));
         const requestIdxById = new Map(request.map((r, i) => [r.itemId, i]));
 
+        let fallbacks = 0;
         for (const { oIdx, o, ranked } of llmQueue) {
           const v = verdictByLine.get(o.lineNo);
           if (v && v.requestItemId !== null && requestIdxById.has(v.requestItemId)) {
@@ -186,10 +232,29 @@ export class ReconciliationEngine {
               rationale: v.rationale,
               candidates: ranked,
             });
+            continue;
           }
-          // verdict null -> queda sin resolver -> extra en cobertura
+          // El LLM no emparejó. Red de seguridad: si la similitud top-1 es alta,
+          // proponemos el match por embeddings (la asignacion greedy solo lo
+          // tomará si ese item pedido queda libre; un sobrante real no robará el
+          // lugar de un match verdadero porque entra con menor confianza).
+          const top1 = ranked[0];
+          if (top1 && top1.score >= fallbackScore) {
+            proposals.push({
+              offerIdx: oIdx,
+              requestIdx: top1.index,
+              confidence: top1.score * 0.9,
+              lane: "fallback",
+              rationale: `Red de seguridad: el LLM no emparejó, pero la similitud top-1 es alta (${top1.score.toFixed(2)}).`,
+              candidates: ranked,
+            });
+            fallbacks++;
+          }
+          // si no supera el umbral -> queda sin resolver -> extra en cobertura
         }
-        log(`Carril C (LLM): ${verdicts.filter((v) => v.requestItemId !== null).length}/${llmQueue.length} emparejados.`);
+        log(
+          `Carril C (LLM): ${verdicts.filter((v) => v.requestItemId !== null).length}/${llmQueue.length} emparejados; red de seguridad: ${fallbacks}.`
+        );
       }
     }
 

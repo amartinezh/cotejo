@@ -58,9 +58,21 @@ export interface AdjudicationVerdict {
   rationale: string;
 }
 
+export interface AdjudicationOptions {
+  /**
+   * Si la oferta es de cobertura PARCIAL (faltan items legitimamente), no hay
+   * que presionar al modelo contra `null`: forzar matches genera corrimientos.
+   * En cobertura total conviene lo contrario (preferir siempre el mejor candidato).
+   */
+  conservative?: boolean;
+}
+
 export interface LlmAdjudicator {
   /** Resuelve, para cada linea ambigua, cual candidato (si alguno) es el correcto. */
-  adjudicate(queries: AdjudicationQuery[]): Promise<AdjudicationVerdict[]>;
+  adjudicate(
+    queries: AdjudicationQuery[],
+    options?: AdjudicationOptions
+  ): Promise<AdjudicationVerdict[]>;
 }
 
 // --- Persistencia ----------------------------------------------------------

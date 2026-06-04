@@ -70,7 +70,7 @@ export type MatchStatus =
   | "extra"; // linea ofertada que nadie pidio
 
 /** Carril del pipeline que tomo la decision (trazabilidad de costo). */
-export type Lane = "deterministic" | "semantic" | "llm" | "coverage";
+export type Lane = "deterministic" | "semantic" | "llm" | "fallback" | "coverage";
 
 /** Como se relaciona la descripcion ofertada con la solicitada. */
 export type DescriptionRelation = "exact" | "semantic" | "none";

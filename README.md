@@ -45,6 +45,27 @@ guarda en la base `data/esolbay.db`.
 
 `npm test` corre los tests del dominio.
 
+### Demo guiada
+
+Para una demostración completa con **pausa entre cada paso**:
+
+```bash
+./scripts/demo.sh
+```
+
+Recorre typecheck, tests, seed, los caminos XLSX/PDF y la inspección de
+persistencia/trazabilidad, deteniéndose en cada paso (tecla para continuar, `q`
+para salir). El paso a paso manual y el checklist de cumplimiento del challenge
+están en [DEMO.md](DEMO.md).
+
+### Documentación
+
+- **[docs/ARQUITECTURA.md](docs/ARQUITECTURA.md)** — arquitectura con diagramas
+  (capas, flujo, motor de conciliación, modelo de datos).
+- **[docs/SOLUCION.md](docs/SOLUCION.md)** — explicación de la solución paso a
+  paso, muy ejemplificada, + cobertura punto por punto del challenge.
+- **[DEMO.md](DEMO.md)** — playbook de demostración.
+
 ---
 
 ## Resultados de evaluación
@@ -57,15 +78,44 @@ runtime; solo para validar):
 | case-simple (XLSX, 6) | mock (offline) | 6/6 (100%) | 6/6 (100%) | — | 1/1 |
 | case-simple (PDF, 6) | openai | 5/5 (100%) | 5/5 (100%) | 1/1 | 1/1 |
 | case-complex (XLSX, 220) | mock (offline) | 203/220 (92%) | 205/220 (93%) | — | 5/5 |
-| case-complex (XLSX, 220) | openai | 207/220 (94%) | 208/220 (95%) | — | 5/5 |
-| case-complex (PDF, 177) | openai | 162/172 (94%) | 163/172 (95%) | 48/48 | 5/5 |
+| case-complex (XLSX, 220) | openai | 212/220 (96%) | 213/220 (97%) | — | 5/5 |
+| case-complex (PDF, 177) | openai | 166/172 (97%) | 167/172 (97%) | 48/48 | 5/5 |
+
+> Números de una corrida representativa. El PDF tiene **varianza run-to-run**
+> (~±8 pts en el matching) porque la extracción la hace el LLM y a veces
+> desalinea una fila; la detección de **faltantes y sobrantes es estable**
+> (48/48 y 5/5). El XLSX es determinista en extracción, así que solo varía por la
+> adjudicación.
 
 El provider `openai` usa **gpt-4o-mini** para extraer el PDF y adjudicar el
 matching ambiguo; los embeddings son **locales** (no usan API). El camino
-offline (`mock`) ya alcanza 92-93% sin ninguna API; el LLM sube el matching a
-94-95% y mantiene **100% en faltantes y sobrantes**. Las discrepancias restantes
-son ítems casi idénticos entre sí (p.ej. "Rueda giratoria 50mm" vs "Rueda fija
-50mm") donde el modelo intercambia líneas adyacentes.
+offline (`mock`) ya alcanza 92-93% sin ninguna API.
+
+Tres mecanismos mejoran el matching de gap grande (p.ej. "Cinta teflon" ↔ "Rollo
+PTFE", "Alcohol isopropilico" ↔ "IPA"):
+
+1. **Prompt con few-shot** de equivalencias.
+2. **Red de seguridad** (`lane: fallback`): acepta el match por embeddings cuando
+   el LLM responde `null` pero la similitud top-1 es alta y el ítem pedido sigue
+   libre.
+3. **Detección de cobertura** (sin mirar la guía): se estima qué fracción de
+   ítems pedidos tiene alguna oferta similar. En cobertura **total** el matcher es
+   agresivo (preferir match); en cobertura **parcial** se vuelve conservador
+   (no presionar contra `null`, umbral de fallback más alto), para no forzar
+   matches y arrastrar corrimientos.
+
+### Nota honesta sobre la detección de cobertura
+
+La señal de cobertura es por **embeddings**, y tiene un límite conocido: cuando
+los ítems faltantes tienen *sustitutos parecidos* en la oferta (p.ej. falta
+"Escoba exterior" pero está "Escoba uso interno"), la similitud sigue siendo
+alta y la cobertura se estima ~total — así que en estos dos escenarios el modo
+agresivo queda activo. El mecanismo **sí** protege ofertas *claramente* parciales
+(faltantes sin sustituto similar). Distinguir "faltante con sustituto" de
+"cubierto" es, en el fondo, trabajo del LLM, no de los embeddings: el refinamiento
+natural es una **señal post-adjudicación** (medir nulos y re-modular) más
+**asignación óptima** para evitar el corrimiento en cascada — ver
+[Mejoras futuras](#mejoras-futuras).
 
 ---
 
@@ -254,8 +304,18 @@ data/scenarios/        # CSV + offers/ provistos por el challenge
 
 ## Mejoras futuras
 
+- **Detección de cobertura — refinamiento** (ya implementada una primera versión
+  por embeddings; ver [Resultados](#resultados-de-evaluación)). Como la señal por
+  similitud no distingue "faltante con sustituto similar" de "cubierto", el
+  siguiente paso es una **señal post-adjudicación**: correr una primera pasada,
+  medir la tasa de `null`/sin-asignar y, si es alta, re-modular hacia el modo
+  conservador. Distinguir esos casos es trabajo del LLM, no de los embeddings.
+- **Asignación óptima** (Hungarian) en vez de greedy: evita el corrimiento en
+  cascada cuando la extracción del PDF desalinea una fila.
+- **Estabilizar la extracción del PDF**: la varianza run-to-run viene del LLM
+  leyendo el PDF; mitigable con un parser de tablas determinista como primer
+  intento y el LLM como respaldo, o validando el conteo/numeración de líneas.
 - Reintentos + límite de concurrencia para la API; caché de embeddings por ítem.
-- Asignación óptima en vez de greedy.
 - Índice vectorial persistente (`sqlite-vec`) para reusar embeddings de la
   solicitud entre ofertas.
 - API HTTP / UI mínima sobre el mismo núcleo (los puertos ya lo permiten).
